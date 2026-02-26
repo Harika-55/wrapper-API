@@ -1,0 +1,126 @@
+package com.sabbpe.nttdata.controllers;
+
+import com.sabbpe.nttdata.dtos.SabbPeInitiateRequest;
+import com.sabbpe.nttdata.dtos.SabbPeInitiateResponse;
+import com.sabbpe.nttdata.dtos.SabbPeTokenRequest;
+import com.sabbpe.nttdata.dtos.SabbPeTokenResponse;
+import com.sabbpe.nttdata.services.SabbPeCallbackService;
+import com.sabbpe.nttdata.services.SabbPeInitiateService;
+import com.sabbpe.nttdata.services.SabbPeTokenService;
+import com.sabbpe.nttdata.utils.LogJsonUtil;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+
+import java.io.IOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+
+@Slf4j
+@RestController
+@RequestMapping("/sabbpe/v1")
+@RequiredArgsConstructor
+public class SabbPeGatewayController {
+
+    private final SabbPeTokenService sabbPeTokenService;
+    private final SabbPeInitiateService sabbPeInitiateService;
+    private final SabbPeCallbackService sabbPeCallbackService;
+
+    @PostMapping("/token")
+    public ResponseEntity<SabbPeTokenResponse> generateToken(
+            @RequestBody SabbPeTokenRequest request
+    ) throws Exception {
+        log.info("SABBPE /token request payload:\n{}", LogJsonUtil.toJson(request));
+
+        try {
+            SabbPeTokenResponse response = sabbPeTokenService.generateToken(request);
+            log.info("SABBPE /token response payload:\n{}", LogJsonUtil.toJson(response));
+            return ResponseEntity.ok(response);
+        } catch (IllegalArgumentException e) {
+            log.warn("SABBPE /token validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest().body(
+                    SabbPeTokenResponse.builder()
+                            .status(false)
+                            .message(e.getMessage())
+                            .build()
+            );
+        } catch (Exception e) {
+            log.error("SABBPE /token failed", e);
+            return ResponseEntity.internalServerError().body(
+                    SabbPeTokenResponse.builder()
+                            .status(false)
+                            .message("Token generation failed: " + e.getMessage())
+                            .build()
+            );
+        }
+    }
+
+    @PostMapping("/initiate")
+    public ResponseEntity<SabbPeInitiateResponse> initiatePayment(
+            @RequestBody SabbPeInitiateRequest request
+    ) throws Exception {
+        log.info("SABBPE /initiate request payload:\n{}", LogJsonUtil.toJson(request));
+
+        try {
+            SabbPeInitiateResponse response = sabbPeInitiateService.initiatePayment(request);
+            log.info("SABBPE /initiate response payload:\n{}", LogJsonUtil.toJson(response));
+            return ResponseEntity.ok(response);
+        } catch (IllegalArgumentException e) {
+            log.warn("SABBPE /initiate validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest().body(
+                    SabbPeInitiateResponse.builder()
+                            .status(false)
+                            .message(e.getMessage())
+                            .build()
+            );
+        } catch (UnsupportedOperationException e) {
+            log.warn("SABBPE /initiate unsupported operation: {}", e.getMessage());
+            return ResponseEntity.status(503).body(
+                    SabbPeInitiateResponse.builder()
+                            .status(false)
+                            .message(e.getMessage())
+                            .build()
+            );
+        } catch (Exception e) {
+            log.error("SABBPE /initiate failed", e);
+            return ResponseEntity.internalServerError().body(
+                    SabbPeInitiateResponse.builder()
+                            .status(false)
+                            .message("Payment initiation failed: " + e.getMessage())
+                            .build()
+            );
+        }
+    }
+
+    @PostMapping(value = "/callback/easebuzz", consumes = MediaType.APPLICATION_FORM_URLENCODED_VALUE)
+    public void callbackEasebuzz(
+            @RequestParam Map<String, String> payload,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) throws IOException {
+        log.info("SABBPE CALLBACK HIT: method={} uri={} query={} remoteIp={}",
+                request.getMethod(),
+                request.getRequestURI(),
+                request.getQueryString(),
+                request.getRemoteAddr());
+        log.info("SABBPE /callback/easebuzz payload:\n{}", LogJsonUtil.toJson(payload));
+
+        try {
+            String redirectUrl = sabbPeCallbackService.processEasebuzzCallback(payload);
+            log.info("SABBPE CALLBACK REDIRECT URL: {}", redirectUrl);
+            response.sendRedirect(redirectUrl);
+        } catch (Exception e) {
+            log.error("SABBPE CALLBACK PROCESSING FAILED", e);
+            String fallbackUrl = "https://giftvouchersuat.sabbpe.com/payment-result"
+                    + "?status=error"
+                    + "&txnid=" + payload.getOrDefault("txnid", "unknown")
+                    + "&error=" + URLEncoder.encode("callback_processing_failed", StandardCharsets.UTF_8);
+            response.sendRedirect(fallbackUrl);
+        }
+    }
+}

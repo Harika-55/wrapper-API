@@ -12,7 +12,14 @@ import java.util.Optional;
 @Repository
 public interface MasterTransactionRepository extends JpaRepository<MasterTransaction, String> {
 
-    Optional<MasterTransaction> findByTransactionToken(String transactionToken);
+    @Query(value = """
+    SELECT *
+    FROM master_transactions
+    WHERE transaction_token = :transactionToken
+    ORDER BY transaction_timestamp DESC, initiated_at DESC, id DESC
+    LIMIT 1
+    """, nativeQuery = true)
+    Optional<MasterTransaction> findByTransactionToken(@Param("transactionToken") String transactionToken);
 
     Optional<MasterTransaction> findByOrderReference(String orderReference);
 
@@ -31,7 +38,36 @@ public interface MasterTransactionRepository extends JpaRepository<MasterTransac
             @Param("processor") String processor
     );
 
-
     boolean existsByTransactionToken(String transactionToken);
 
+    // SabbPe Gateway Router: Success rate calculation for last 10 transactions
+    @Query(value = """
+    SELECT 
+        COUNT(CASE WHEN status = 'SUCCESS' THEN 1 END)::FLOAT / 
+        NULLIF(COUNT(*), 0) * 100 AS successRate
+    FROM master_transactions
+    WHERE client_id = :clientId
+      AND selected_gateway = :gateway
+      AND initiated_at >= NOW() - INTERVAL 30 DAY
+    ORDER BY initiated_at DESC
+    LIMIT 10
+    """, nativeQuery = true)
+    Optional<Double> calculateSuccessRateForGateway(
+            @Param("clientId") String clientId,
+            @Param("gateway") String gateway
+    );
+
+    // SabbPe: Check if token already exists for merchant order
+    @Query(value = """
+    SELECT COUNT(*) > 0
+    FROM master_transactions
+    WHERE merchant_order_ref = :orderRef
+      AND client_id = :clientId
+      AND processor = 'SABBPE'
+      AND status = 'TOKEN_GENERATED'
+    """, nativeQuery = true)
+    boolean existsSabbPeTokenForOrder(
+            @Param("orderRef") String orderRef,
+            @Param("clientId") String clientId
+    );
 }

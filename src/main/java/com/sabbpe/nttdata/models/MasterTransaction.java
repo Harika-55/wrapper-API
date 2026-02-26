@@ -51,8 +51,10 @@ public class MasterTransaction {
     @Column(name = "client_id", length = 36, nullable = false)
     private String clientId;
 
+    // ❌ NOT NULL constraint in DB - MUST set default value
+    @Builder.Default
     @Column(name = "amount_requested", precision = 12, scale = 2, nullable = false)
-    private BigDecimal amountRequested;
+    private BigDecimal amountRequested = BigDecimal.ZERO;
 
     @Column(name = "amount_final", precision = 12, scale = 2)
     private BigDecimal amountFinal;
@@ -72,6 +74,18 @@ public class MasterTransaction {
     private LocalDateTime initiatedAt;
 
     @UpdateTimestamp
-    @Column(name = "completed_at", nullable = false)
+    @Column(name = "completed_at")
     private LocalDateTime completedAt;
+
+    // SabbPe Gateway Wrapper (Phase-1)
+    @Column(name = "selected_gateway", length = 32)
+    private String selectedGateway;
+
+    @Column(name = "merchant_order_ref", length = 128)
+    private String merchantOrderRef;
+
+    // ❌ NOT NULL constraint in DB - Use primitive boolean (never null)
+    @Builder.Default
+    @Column(name = "callback_forwarded", nullable = false)
+    private boolean callbackForwarded = false;
 }

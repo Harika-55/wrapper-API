@@ -152,7 +152,6 @@ public class EasebuzzTransactionService {
                 MasterTransaction masterTxn = validateToken(token);
 
                 String frontendUrl = request.getUdf2();
-
                 request.setUdf2("");
 
                 Optional<EasebuzzTransaction> existingPayment = easebuzzTransactionRepository
@@ -325,6 +324,8 @@ public class EasebuzzTransactionService {
                         entity,
                         Map.class
                 );
+                log.info("Easebuzz API status: {}", response.getStatusCode());
+                log.info("Easebuzz API parsed body map: {}", response.getBody());
 
                 if (response.getBody() == null) {
                     log.error(" Invalid response from Easebuzz");

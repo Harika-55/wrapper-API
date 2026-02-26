@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
 
+import java.util.Optional;
 import java.util.Map;
 
 @Repository
@@ -67,5 +68,28 @@ public interface ClientProfileRepository extends JpaRepository<ClientProfile, St
     Map<String, Object> findEasebuzzMappingByCustomer(
             @Param("email") String email,
             @Param("mobile") String mobile
+    );
+
+    // SabbPe Wrapper: Merchant credential lookup
+    @Query(value = """
+        SELECT 
+            client_id AS clientId,
+            transaction_userid AS transactionUserId,
+            transaction_merchantid AS transactionMerchantId,
+            transaction_password AS transactionPassword,
+            transaction_aes_key AS transactionAesKey,
+            transaction_iv AS transactionIv,
+            gateway_priority AS gatewayPriority,
+            is_easebuzz_enabled AS isEasebuzzEnabled,
+            is_ntt_enabled AS isNttEnabled,
+            merchant_callback_url AS merchantCallbackUrl
+        FROM client_profile
+        WHERE transaction_userid = :userId
+          AND transaction_merchantid = :merchantId
+        LIMIT 1
+        """, nativeQuery = true)
+    Optional<Map<String, Object>> findSabbPeMerchantByUserIdAndMerchantId(
+            @Param("userId") String userId,
+            @Param("merchantId") String merchantId
     );
 }
