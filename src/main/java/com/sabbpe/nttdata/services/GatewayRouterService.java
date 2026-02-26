@@ -48,10 +48,15 @@ public class GatewayRouterService {
         }
 
         // ==========================================
-        // 2. Explicit NTTDATA priority (Phase-1 unsupported)
+        // 2. Explicit NTTDATA priority
         // ==========================================
         if ("NTTDATA".equalsIgnoreCase(gatewayPriority)) {
-            throw new UnsupportedOperationException("NTTDATA routing not supported in Phase-1");
+            if (Boolean.TRUE.equals(isNttEnabled)) {
+                log.info("✅ Routed to: NTTDATA (explicit priority)");
+                return "NTTDATA";
+            } else {
+                throw new IllegalStateException("NTTDATA is disabled for this merchant");
+            }
         }
 
         // ==========================================
@@ -77,10 +82,15 @@ public class GatewayRouterService {
     private String routeAuto(String clientId, Boolean isEasebuzzEnabled, Boolean isNttEnabled) throws Exception {
         log.info("🤖 AUTO routing: calculating success rates for clientId={}", clientId);
 
-        // Phase-1: Only Easebuzz supported
+        // Prefer any enabled gateway for AUTO mode.
         if (Boolean.TRUE.equals(isEasebuzzEnabled)) {
-            log.info("✅ Routed to: EASEBUZZ (AUTO, default enabled)");
+            log.info("✅ Routed to: EASEBUZZ (AUTO)");
             return "EASEBUZZ";
+        }
+
+        if (Boolean.TRUE.equals(isNttEnabled)) {
+            log.info("✅ Routed to: NTTDATA (AUTO)");
+            return "NTTDATA";
         }
 
         throw new IllegalStateException("No enabled gateway available for client: " + clientId);

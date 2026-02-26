@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>NTTData Checkout</title>
+    <script src="https://pgtest.atomtech.in/staticdata/ots/js/atomcheckout.js"></script>
+</head>
+<body>
+<h3>Redirecting to payment...</h3>
+<p id="msg">Please wait.</p>
+
+<script>
+    (function () {
+        const q = new URLSearchParams(window.location.search);
+        const atomTokenId = q.get("atomTokenId");
+        const merchId = q.get("merchId");
+        const custEmail = q.get("custEmail") || "";
+        const custMobile = q.get("custMobile") || "";
+        const returnUrl = q.get("returnUrl") || "http://localhost:8080/api/v1/payment/callback";
+
+        if (!atomTokenId || !merchId) {
+            document.getElementById("msg").textContent = "Missing atomTokenId/merchId.";
+            return;
+        }
+
+        const options = {
+            atomTokenId: Number(atomTokenId),
+            merchId: merchId,
+            custEmail: custEmail,
+            custMobile: custMobile,
+            returnUrl: returnUrl
+        };
+
+        try {
+            new AtomPaynetz(options, "uat");
+            document.getElementById("msg").textContent = "Payment page opened.";
+        } catch (e) {
+            document.getElementById("msg").textContent = "Failed to open payment page.";
+            // eslint-disable-next-line no-console
+            console.error(e);
+        }
+    })();
+</script>
+</body>
+</html>

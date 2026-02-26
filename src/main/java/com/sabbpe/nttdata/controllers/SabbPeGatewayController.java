@@ -7,6 +7,7 @@ import com.sabbpe.nttdata.dtos.SabbPeTokenResponse;
 import com.sabbpe.nttdata.services.SabbPeCallbackService;
 import com.sabbpe.nttdata.services.SabbPeInitiateService;
 import com.sabbpe.nttdata.services.SabbPeTokenService;
+import com.sabbpe.nttdata.services.TransactionCallbackService;
 import com.sabbpe.nttdata.utils.LogJsonUtil;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -30,6 +31,7 @@ public class SabbPeGatewayController {
     private final SabbPeTokenService sabbPeTokenService;
     private final SabbPeInitiateService sabbPeInitiateService;
     private final SabbPeCallbackService sabbPeCallbackService;
+    private final TransactionCallbackService transactionCallbackService;
 
     @PostMapping("/token")
     public ResponseEntity<SabbPeTokenResponse> generateToken(
@@ -119,6 +121,34 @@ public class SabbPeGatewayController {
             String fallbackUrl = "https://giftvouchersuat.sabbpe.com/payment-result"
                     + "?status=error"
                     + "&txnid=" + payload.getOrDefault("txnid", "unknown")
+                    + "&error=" + URLEncoder.encode("callback_processing_failed", StandardCharsets.UTF_8);
+            response.sendRedirect(fallbackUrl);
+        }
+    }
+
+    @PostMapping("/callback/nttdata")
+    public void callbackNttData(
+            @RequestParam("encData") String encData,
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) throws IOException {
+        log.info("SABBPE NTT CALLBACK HIT: method={} uri={} query={} remoteIp={}",
+                request.getMethod(),
+                request.getRequestURI(),
+                request.getQueryString(),
+                request.getRemoteAddr());
+
+        try {
+            String redirectUrl = transactionCallbackService.processCallback(encData);
+            String normalized = redirectUrl != null && redirectUrl.startsWith("redirect:")
+                    ? redirectUrl.substring("redirect:".length())
+                    : redirectUrl;
+            log.info("SABBPE NTT CALLBACK REDIRECT URL: {}", normalized);
+            response.sendRedirect(normalized);
+        } catch (Exception e) {
+            log.error("SABBPE NTT CALLBACK PROCESSING FAILED", e);
+            String fallbackUrl = "https://giftvouchersuat.sabbpe.com/payment-result"
+                    + "?status=error"
                     + "&error=" + URLEncoder.encode("callback_processing_failed", StandardCharsets.UTF_8);
             response.sendRedirect(fallbackUrl);
         }

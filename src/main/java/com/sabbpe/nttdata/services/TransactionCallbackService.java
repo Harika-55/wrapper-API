@@ -10,12 +10,20 @@ import com.sabbpe.nttdata.repositories.NttTransactionRepository;
 import com.sabbpe.nttdata.utils.NttCrypto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -26,6 +34,8 @@ public class TransactionCallbackService {
     private final NttCrypto nttCrypto;
     private final MasterTransactionRepository masterTransactionRepository;
     private final NttTransactionRepository nttTransactionRepository;
+    private final ClientProfileService clientProfileService;
+    private final RestTemplate restTemplate;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -66,7 +76,7 @@ public class TransactionCallbackService {
                     ));
 
             //  Step 5: Check idempotency
-            if (isCallbackAlreadyProcessed(masterTxn)) {
+            if (isCallbackAlreadyProcessed(masterTxn) && masterTxn.isCallbackForwarded()) {
                 log.warn(" Duplicate callback detected for txn: {}", masterTxn.getId());
                 return buildRedirectUrl(frontendUrl, encryptedData, null);
             }
@@ -81,12 +91,19 @@ public class TransactionCallbackService {
                     totalAmount
             );
 
-            //Step 7: Update master transaction status
-            updateMasterTransaction(masterTxn, statusCode, atomTxnId, totalAmount);
+            //Step 7: Update master transaction status (skip if already terminal)
+            if (!isCallbackAlreadyProcessed(masterTxn)) {
+                updateMasterTransaction(masterTxn, statusCode, atomTxnId, totalAmount);
+            } else {
+                log.info("Master transaction already terminal status={}, skipping status update", masterTxn.getStatus());
+            }
+
+            // Step 8: Forward callback to merchant callback URL and set callback_forwarded
+            forwardCallbackToMerchant(masterTxn, root, statusCode, merchTxnId);
 
             log.info("Callback processed successfully for merchTxnId: {}", merchTxnId);
 
-            // Step 8: Redirect to frontend
+            // Step 9: Redirect to frontend
             return buildRedirectUrl(frontendUrl, encryptedData, null);
 
         } catch (IllegalArgumentException e) {
@@ -96,6 +113,70 @@ public class TransactionCallbackService {
         } catch (Exception e) {
             log.error("❌ Callback processing failed", e);
             return buildRedirectUrl(frontendUrl, encryptedData, "callback_failed");
+        }
+    }
+
+    private void forwardCallbackToMerchant(
+            MasterTransaction masterTxn,
+            JsonNode callbackRoot,
+            String statusCode,
+            String merchTxnId
+    ) {
+        if (masterTxn.isCallbackForwarded()) {
+            log.info("Callback already forwarded for masterTxnId={}, skipping merchant forward", masterTxn.getId());
+            return;
+        }
+
+        Optional<Map<String, Object>> merchantConfig = clientProfileService.getSabbPeMerchantConfig(
+                masterTxn.getTransactionUserId(),
+                masterTxn.getTransactionMerchantId()
+        );
+
+        if (merchantConfig.isEmpty()) {
+            log.warn("Merchant config not found for forward; masterTxnId={}", masterTxn.getId());
+            return;
+        }
+
+        String merchantCallbackUrl = String.valueOf(merchantConfig.get().get("merchantCallbackUrl"));
+        if (merchantCallbackUrl == null || merchantCallbackUrl.isBlank() || "null".equalsIgnoreCase(merchantCallbackUrl)) {
+            log.warn("merchant_callback_url missing; skipping forward for masterTxnId={}", masterTxn.getId());
+            return;
+        }
+
+        Map<String, Object> forwardPayload = new HashMap<>();
+        forwardPayload.put("source", "SABBPE");
+        forwardPayload.put("gateway", "NTTDATA");
+        forwardPayload.put("master_transaction_id", masterTxn.getId());
+        forwardPayload.put("merchant_order_ref", masterTxn.getMerchantOrderRef());
+        forwardPayload.put("selected_gateway", masterTxn.getSelectedGateway());
+        forwardPayload.put("status", masterTxn.getStatus() != null ? masterTxn.getStatus().name() : null);
+        forwardPayload.put("gateway_status_code", statusCode);
+        forwardPayload.put("txnid", merchTxnId);
+        forwardPayload.put("callback_payload", callbackRoot);
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        HttpEntity<Map<String, Object>> entity = new HttpEntity<>(forwardPayload, headers);
+
+        try {
+            log.info("Forwarding NTT callback to merchant URL={} payload={}", merchantCallbackUrl, objectMapper.writeValueAsString(forwardPayload));
+            ResponseEntity<String> forwardResponse = restTemplate.exchange(
+                    merchantCallbackUrl,
+                    HttpMethod.POST,
+                    entity,
+                    String.class
+            );
+            log.info("Merchant callback response status={} body={}", forwardResponse.getStatusCode(), forwardResponse.getBody());
+
+            if (forwardResponse.getStatusCode().is2xxSuccessful()) {
+                masterTxn.setCallbackForwarded(true);
+                masterTransactionRepository.save(masterTxn);
+                log.info("callback_forwarded=true saved for masterTxnId={}", masterTxn.getId());
+            } else {
+                log.warn("merchant callback non-2xx for masterTxnId={}, keeping callback_forwarded=false", masterTxn.getId());
+            }
+        } catch (Exception e) {
+            log.error("merchant callback forward failed for masterTxnId={}", masterTxn.getId(), e);
         }
     }
 
