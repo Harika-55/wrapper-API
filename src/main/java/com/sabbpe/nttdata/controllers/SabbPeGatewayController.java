@@ -2,10 +2,13 @@ package com.sabbpe.nttdata.controllers;
 
 import com.sabbpe.nttdata.dtos.SabbPeInitiateRequest;
 import com.sabbpe.nttdata.dtos.SabbPeInitiateResponse;
+import com.sabbpe.nttdata.dtos.SabbPeStatusRequest;
+import com.sabbpe.nttdata.dtos.SabbPeStatusResponse;
 import com.sabbpe.nttdata.dtos.SabbPeTokenRequest;
 import com.sabbpe.nttdata.dtos.SabbPeTokenResponse;
 import com.sabbpe.nttdata.services.SabbPeCallbackService;
 import com.sabbpe.nttdata.services.SabbPeInitiateService;
+import com.sabbpe.nttdata.services.SabbPeStatusService;
 import com.sabbpe.nttdata.services.SabbPeTokenService;
 import com.sabbpe.nttdata.services.TransactionCallbackService;
 import com.sabbpe.nttdata.utils.LogJsonUtil;
@@ -30,6 +33,7 @@ public class SabbPeGatewayController {
 
     private final SabbPeTokenService sabbPeTokenService;
     private final SabbPeInitiateService sabbPeInitiateService;
+    private final SabbPeStatusService sabbPeStatusService;
     private final SabbPeCallbackService sabbPeCallbackService;
     private final TransactionCallbackService transactionCallbackService;
 
@@ -94,6 +98,32 @@ public class SabbPeGatewayController {
                     SabbPeInitiateResponse.builder()
                             .status(false)
                             .message("Payment initiation failed: " + e.getMessage())
+                            .build()
+            );
+        }
+    }
+
+    @PostMapping("/status")
+    public ResponseEntity<SabbPeStatusResponse> getStatus(
+            @RequestBody SabbPeStatusRequest request
+    ) {
+        try {
+            SabbPeStatusResponse response = sabbPeStatusService.fetchStatus(request);
+            return ResponseEntity.ok(response);
+        } catch (IllegalArgumentException e) {
+            log.warn("SABBPE /status validation failed: {}", e.getMessage());
+            return ResponseEntity.badRequest().body(
+                    SabbPeStatusResponse.builder()
+                            .status(false)
+                            .message(e.getMessage())
+                            .build()
+            );
+        } catch (Exception e) {
+            log.error("SABBPE /status failed", e);
+            return ResponseEntity.internalServerError().body(
+                    SabbPeStatusResponse.builder()
+                            .status(false)
+                            .message("Status fetch failed: " + e.getMessage())
                             .build()
             );
         }
