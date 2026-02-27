@@ -70,8 +70,8 @@ public class SabbPeInitiateService {
         }
 
         MasterTransaction masterTxn = masterTransactionRepository
-                .findByTransactionToken(request.getSabbpeToken())
-                .orElseThrow(() -> new IllegalArgumentException("Invalid sabbpe_token"));
+                .findByTransactionTokenForUpdate(request.getSabbpeToken())
+                .orElseThrow(() -> new IllegalArgumentException("Token already used or invalid"));
         log.info("Loaded master_transactions row by token:\n{}", LogJsonUtil.toJson(masterTxn));
 
         if (!"SABBPE".equalsIgnoreCase(masterTxn.getProcessor())) {
@@ -87,6 +87,13 @@ public class SabbPeInitiateService {
         if (minutesPassed >= 15) {
             throw new IllegalArgumentException("SabbPe token expired");
         }
+
+        // Strict one-time token usage: consume immediately so retries cannot reuse
+        // the same SabbPe token even if downstream initiation fails.
+        masterTxn.setStatus(TransactionStatus.INITIATED);
+        log.info("master_transactions before token consume update:\n{}", LogJsonUtil.toJson(masterTxn));
+        masterTxn = masterTransactionRepository.save(masterTxn);
+        log.info("master_transactions after token consume update:\n{}", LogJsonUtil.toJson(masterTxn));
 
         Map<String, Object> merchantConfig = clientProfileRepository
                 .findSabbPeMerchantByUserIdAndMerchantId(

@@ -21,6 +21,16 @@ public interface MasterTransactionRepository extends JpaRepository<MasterTransac
     """, nativeQuery = true)
     Optional<MasterTransaction> findByTransactionToken(@Param("transactionToken") String transactionToken);
 
+    @Query(value = """
+    SELECT *
+    FROM master_transactions
+    WHERE transaction_token = :transactionToken
+    ORDER BY transaction_timestamp DESC, initiated_at DESC, id DESC
+    LIMIT 1
+    FOR UPDATE
+    """, nativeQuery = true)
+    Optional<MasterTransaction> findByTransactionTokenForUpdate(@Param("transactionToken") String transactionToken);
+
     Optional<MasterTransaction> findByOrderReference(String orderReference);
 
     // repositories/MasterTransactionRepository.java
