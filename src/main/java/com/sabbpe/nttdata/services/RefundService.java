@@ -42,15 +42,12 @@ public class RefundService {
         String raw= merchId+password+merchTxnId+amoutn+"INRREFUNDINIT";
         String signature = nttCrypto.generateRequestSignature(raw);
 
-        log.info("signature "+signature.toLowerCase());
-
         request.getPayInstrument()
                 .getPayDetails()
                 .setSignature(signature.toLowerCase());
 
         //  3. Encrypt the payload
         String encryptedPayload = nttCrypto.encryptRequest(request);
-        log.info("encrypted payload : {}",encryptedPayload);
 
         Integer merchantId =
                 request.getPayInstrument()

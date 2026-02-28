@@ -7,6 +7,9 @@ import com.sabbpe.nttdata.models.MasterTransaction;
 import com.sabbpe.nttdata.repositories.EasebuzzTransactionRepository;
 import com.sabbpe.nttdata.repositories.MasterTransactionRepository;
 import com.sabbpe.nttdata.utils.HashUtil;
+import com.sabbpe.nttdata.utils.LogJsonUtil;
+import lombok.AllArgsConstructor;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -28,11 +31,23 @@ public class EasebuzzCallbackService {
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
+    @Getter
+    @AllArgsConstructor
+    public static class CallbackProcessingResult {
+        private final String redirectUrl;
+        private final boolean verified;
+        private final String verificationReason;
+    }
+
     @Transactional
     public String processCallback(Map<String, String> payload) throws Exception {
+        return processCallbackDetailed(payload).getRedirectUrl();
+    }
 
+    @Transactional
+    public CallbackProcessingResult processCallbackDetailed(Map<String, String> payload) throws Exception {
         log.info("==================== EASEBUZZ CALLBACK ====================");
-        log.info("Callback:\n{}", objectMapper.writerWithDefaultPrettyPrinter().writeValueAsString(payload));
+        log.info("Callback:\n{}", LogJsonUtil.toJson(payload));
 
         String frontendUrl = null;
         String encryptedOrderNumber = null;
@@ -43,7 +58,7 @@ public class EasebuzzCallbackService {
 
             // Step 2: Extract critical fields
             String txnid = payload.get("txnid");
-            String status = payload.get("status").toUpperCase();
+            String status = payload.get("status");
             String amount = payload.get("amount");
             encryptedOrderNumber = payload.get("udf3");
             String token = payload.get("udf1");
@@ -58,6 +73,9 @@ public class EasebuzzCallbackService {
                     ));
 
             log.info(" Found master transaction: {}", masterTxn.getId());
+            if (encryptedOrderNumber == null || encryptedOrderNumber.isBlank()) {
+                encryptedOrderNumber = masterTxn.getMerchantOrderRef();
+            }
 
             EasebuzzTransaction easebuzzTxn = easebuzzTransactionRepository
                     .findByMasterTransactionId(masterTxn.getId())
@@ -71,7 +89,11 @@ public class EasebuzzCallbackService {
             // Step 4: Check idempotency - prevent duplicate processing
             if (isCallbackAlreadyProcessed(masterTxn)) {
                 log.warn("⚠Duplicate callback detected for txn: {}", masterTxn.getId());
-                return buildRedirectUrl(frontendUrl, encryptedOrderNumber, status, null);
+                return new CallbackProcessingResult(
+                        buildRedirectUrl(frontendUrl, encryptedOrderNumber, status, null),
+                        true,
+                        "already_processed"
+                );
             }
 
             // Step 5: Verify hash for security
@@ -97,19 +119,35 @@ public class EasebuzzCallbackService {
             log.info("==================== SUCCESS ====================");
 
             // Step 8: Redirect to frontend
-            return buildRedirectUrl(frontendUrl, encryptedOrderNumber, status, null);
+            return new CallbackProcessingResult(
+                    buildRedirectUrl(frontendUrl, encryptedOrderNumber, status, null),
+                    true,
+                    "verified"
+            );
 
         } catch (IllegalArgumentException e) {
             log.error(" Validation error: {}", e.getMessage());
-            return buildRedirectUrl(frontendUrl, encryptedOrderNumber, "error", "invalid_transaction");
+            return new CallbackProcessingResult(
+                    buildRedirectUrl(frontendUrl, encryptedOrderNumber, "error", "invalid_transaction"),
+                    false,
+                    "invalid_transaction"
+            );
 
         } catch (SecurityException e) {
             log.error(" Security error: {}", e.getMessage());
-            return buildRedirectUrl(frontendUrl, encryptedOrderNumber, "error", "invalid_signature");
+            return new CallbackProcessingResult(
+                    buildRedirectUrl(frontendUrl, encryptedOrderNumber, "error", "invalid_signature"),
+                    false,
+                    "invalid_signature"
+            );
 
         } catch (Exception e) {
             log.error("Callback processing failed", e);
-            return buildRedirectUrl(frontendUrl, encryptedOrderNumber, "error", "callback_processing_failed");
+            return new CallbackProcessingResult(
+                    buildRedirectUrl(frontendUrl, encryptedOrderNumber, "error", "callback_processing_failed"),
+                    false,
+                    "callback_processing_failed"
+            );
         }
     }
 
@@ -117,7 +155,7 @@ public class EasebuzzCallbackService {
      * Validate required callback fields
      */
     private void validateRequiredFields(Map<String, String> payload) {
-        String[] required = {"txnid", "status", "amount", "email", "hash", "phone", "udf1", "udf3"};
+        String[] required = {"txnid", "status", "amount", "email", "hash", "phone", "udf1"};
 
         for (String field : required) {
             if (!payload.containsKey(field) || payload.get(field) == null || payload.get(field).isBlank()) {
@@ -178,9 +216,6 @@ public class EasebuzzCallbackService {
             String calculatedHash = HashUtil.sha512Hex(hashString);
             String receivedHash = payload.get("hash");
 
-            log.info(" Hash Verification:");
-            log.info("   Calculated: {}", calculatedHash);
-            log.info("   Received: {}", receivedHash);
             log.info("   Match: {}", calculatedHash.equalsIgnoreCase(receivedHash));
 
             return calculatedHash.equalsIgnoreCase(receivedHash);
@@ -233,7 +268,7 @@ public class EasebuzzCallbackService {
                 log.info("Payment FAILED");
                 break;
 
-            case "userCancelled":
+            case "usercancelled":
                 masterTxn.setStatus(TransactionStatus.CANCELLED);
                 log.info("Payment CANCELLED");
                 break;
@@ -264,6 +299,10 @@ public class EasebuzzCallbackService {
             String encryptedOrderNumber,
             String status,
             String error) {
+
+        if (frontendUrl == null || frontendUrl.isBlank()) {
+            frontendUrl = "https://giftvouchersuat.sabbpe.com";
+        }
 
         // Clean trailing slash
         if (frontendUrl.endsWith("/")) {

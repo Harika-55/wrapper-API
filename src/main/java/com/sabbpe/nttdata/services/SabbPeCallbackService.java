@@ -5,9 +5,11 @@ import com.sabbpe.nttdata.repositories.MasterTransactionRepository;
 import com.sabbpe.nttdata.utils.LogJsonUtil;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestTemplate;
 
 import java.util.HashMap;
@@ -23,6 +25,8 @@ public class SabbPeCallbackService {
     private final MasterTransactionRepository masterTransactionRepository;
     private final ClientProfileService clientProfileService;
     private final RestTemplate restTemplate;
+    @Value("${wrapper.callback.strict-signature:false}")
+    private boolean strictSignatureValidation;
 
     /**
      * Process Easebuzz callback via existing callback service, then forward the result
@@ -33,8 +37,16 @@ public class SabbPeCallbackService {
         log.info("SABBPE CALLBACK SERVICE: incoming payload:\n{}", LogJsonUtil.toJson(payload));
 
         // 1) Keep existing callback flow untouched (status updates, redirect generation).
-        String redirectUrl = easebuzzCallbackService.processCallback(payload);
+        EasebuzzCallbackService.CallbackProcessingResult callbackResult =
+                easebuzzCallbackService.processCallbackDetailed(payload);
+        String redirectUrl = callbackResult.getRedirectUrl();
         log.info("SABBPE CALLBACK SERVICE: internal redirect URL: {}", redirectUrl);
+
+        if (strictSignatureValidation && !callbackResult.isVerified()) {
+            log.warn("SABBPE CALLBACK SERVICE: strict callback verification enabled, forwarding blocked. reason={}",
+                    callbackResult.getVerificationReason());
+            return redirectUrl;
+        }
 
         // 2) Resolve master transaction by token from callback payload.
         String token = payload.get("udf1");
@@ -92,23 +104,28 @@ public class SabbPeCallbackService {
         log.info("SABBPE CALLBACK SERVICE: forwarding callback to merchant URL={} payload:\n{}",
                 merchantCallbackUrl, LogJsonUtil.toJson(forwardPayload));
 
-        ResponseEntity<String> forwardResponse = restTemplate.exchange(
-                merchantCallbackUrl,
-                HttpMethod.POST,
-                entity,
-                String.class
-        );
+        try {
+            ResponseEntity<String> forwardResponse = restTemplate.exchange(
+                    merchantCallbackUrl,
+                    HttpMethod.POST,
+                    entity,
+                    String.class
+            );
 
-        log.info("SABBPE CALLBACK SERVICE: merchant callback response status={} body={}",
-                forwardResponse.getStatusCode(), forwardResponse.getBody());
+            log.info("SABBPE CALLBACK SERVICE: merchant callback response status={} body={}",
+                    forwardResponse.getStatusCode(), forwardResponse.getBody());
 
-        if (forwardResponse.getStatusCode().is2xxSuccessful()) {
-            masterTxn.setCallbackForwarded(true);
-            masterTransactionRepository.save(masterTxn);
-            log.info("SABBPE CALLBACK SERVICE: callback_forwarded=true saved for id={}", masterTxn.getId());
-        } else {
-            log.warn("SABBPE CALLBACK SERVICE: merchant callback non-2xx for id={}, not marking forwarded",
-                    masterTxn.getId());
+            if (forwardResponse.getStatusCode().is2xxSuccessful()) {
+                masterTxn.setCallbackForwarded(true);
+                masterTransactionRepository.save(masterTxn);
+                log.info("SABBPE CALLBACK SERVICE: callback_forwarded=true saved for id={}", masterTxn.getId());
+            } else {
+                log.warn("SABBPE CALLBACK SERVICE: merchant callback non-2xx for id={}, not marking forwarded",
+                        masterTxn.getId());
+            }
+        } catch (RestClientException e) {
+            log.error("SABBPE CALLBACK SERVICE: merchant callback forward failed for id={}, keeping redirect flow intact",
+                    masterTxn.getId(), e);
         }
 
         return redirectUrl;

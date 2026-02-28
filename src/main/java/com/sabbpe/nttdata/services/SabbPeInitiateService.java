@@ -60,14 +60,14 @@ public class SabbPeInitiateService {
 
     private static final DateTimeFormatter TS_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final long TOKEN_TTL_MINUTES = 15;
+    private static final long MAX_FUTURE_SKEW_MINUTES = 5;
 
-    @Transactional
+    @Transactional(rollbackFor = Exception.class)
     public SabbPeInitiateResponse initiatePayment(SabbPeInitiateRequest request) throws Exception {
         log.info("SabbPe initiate request payload:\n{}", LogJsonUtil.toJson(request));
 
-        if (request.getSabbpeToken() == null || request.getSabbpeToken().isBlank()) {
-            throw new IllegalArgumentException("Missing sabbpe_token");
-        }
+        validateRequest(request);
 
         MasterTransaction masterTxn = masterTransactionRepository
                 .findByTransactionTokenForUpdate(request.getSabbpeToken())
@@ -83,8 +83,12 @@ public class SabbPeInitiateService {
         }
 
         LocalDateTime ts = masterTxn.getTransactionTimestamp();
-        long minutesPassed = Duration.between(ts, LocalDateTime.now()).toMinutes();
-        if (minutesPassed >= 15) {
+        LocalDateTime now = LocalDateTime.now();
+        if (ts.isAfter(now.plusMinutes(MAX_FUTURE_SKEW_MINUTES))) {
+            throw new IllegalArgumentException("SabbPe token timestamp is in future");
+        }
+        long minutesPassed = Duration.between(ts, now).toMinutes();
+        if (minutesPassed >= TOKEN_TTL_MINUTES) {
             throw new IllegalArgumentException("SabbPe token expired");
         }
 
@@ -122,6 +126,36 @@ public class SabbPeInitiateService {
         }
 
         throw new UnsupportedOperationException("Gateway not supported: " + selectedGateway);
+    }
+
+    private void validateRequest(SabbPeInitiateRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("Missing request body");
+        }
+        if (request.getSabbpeToken() == null || request.getSabbpeToken().isBlank()) {
+            throw new IllegalArgumentException("Missing sabbpe_token");
+        }
+        if (request.getAmount() == null) {
+            throw new IllegalArgumentException("Missing amount");
+        }
+        if (request.getAmount() <= 0) {
+            throw new IllegalArgumentException("Invalid amount");
+        }
+        if (request.getProductinfo() == null || request.getProductinfo().isBlank()) {
+            throw new IllegalArgumentException("Missing productinfo");
+        }
+        if (request.getCustomer() == null) {
+            throw new IllegalArgumentException("Missing customer");
+        }
+        if (request.getCustomer().getFirstname() == null || request.getCustomer().getFirstname().isBlank()) {
+            throw new IllegalArgumentException("Missing customer.firstname");
+        }
+        if (request.getCustomer().getEmail() == null || request.getCustomer().getEmail().isBlank()) {
+            throw new IllegalArgumentException("Missing customer.email");
+        }
+        if (request.getCustomer().getPhone() == null || request.getCustomer().getPhone().isBlank()) {
+            throw new IllegalArgumentException("Missing customer.phone");
+        }
     }
 
     private SabbPeInitiateResponse routeToEasebuzz(
@@ -163,6 +197,8 @@ public class SabbPeInitiateService {
 
         easebuzzRequest.setUdf1(easebuzzToken);
         easebuzzRequest.setUdf2(frontendUrl);
+        // Keep merchant order reference in callback round-trip for frontend reconciliation.
+        easebuzzRequest.setUdf3(masterTxn.getMerchantOrderRef());
         // KT compliant: use existing whitelisted backend callback endpoint in UAT.
         easebuzzRequest.setSurl(easebuzzCallbackUrl);
         easebuzzRequest.setFurl(easebuzzCallbackUrl);

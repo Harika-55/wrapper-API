@@ -32,6 +32,10 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.math.BigDecimal;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 @Slf4j
 @Service
@@ -69,6 +73,7 @@ public class SabbPeRefundService {
                 || !request.getSabbpeMerchantId().equals(masterTxn.getTransactionMerchantId())) {
             throw new IllegalArgumentException("Transaction does not belong to this merchant");
         }
+        validateRefundEligibility(masterTxn, request.getRefundAmount());
 
         String gateway = firstNonBlank(masterTxn.getSelectedGateway(), masterTxn.getProcessor(), "UNKNOWN");
         if ("NTTDATA".equalsIgnoreCase(gateway)) {
@@ -121,9 +126,12 @@ public class SabbPeRefundService {
         refundRequest.setPayInstrument(instrument);
         String gatewayResponse = refundService.refund(refundRequest);
 
-        boolean success = isNttRefundSuccess(gatewayResponse);
+        NttRefundResult nttRefundResult = parseNttRefundResult(gatewayResponse);
+        boolean success = nttRefundResult.success();
+        TransactionStatus postRefundStatus = null;
         if (success) {
-            masterTxn.setStatus(TransactionStatus.REFUNDED);
+            postRefundStatus = resolvePostRefundStatus(masterTxn, request.getRefundAmount());
+            masterTxn.setStatus(postRefundStatus);
             masterTransactionRepository.save(masterTxn);
         }
 
@@ -134,8 +142,8 @@ public class SabbPeRefundService {
                 .transactionId(masterTxn.getId())
                 .merchantOrderRef(masterTxn.getMerchantOrderRef())
                 .txnid(firstNonBlank(nttTxn.getMerchTxnId(), masterTxn.getMerchantOrderRef()))
-                .refundStatus(success ? "REFUNDED" : "PENDING")
-                .gatewayStatusCode(success ? "SUCCESS" : "NON_SUCCESS")
+                .refundStatus(success ? postRefundStatus.name() : "PENDING")
+                .gatewayStatusCode(firstNonBlank(nttRefundResult.statusCode(), success ? "SUCCESS" : "NON_SUCCESS"))
                 .gatewayResponse(gatewayResponse)
                 .build();
     }
@@ -153,20 +161,20 @@ public class SabbPeRefundService {
         String salt = String.valueOf(mapping.get("easebuzzSalt"));
         String txnid = firstNonBlank(easebuzzTxn.getTxnid(), masterTxn.getMerchantOrderRef());
         String easebuzzId = resolveEasebuzzId(easebuzzTxn);
-        if (easebuzzId == null) {
+        if (easebuzzId == null || easebuzzId.isBlank()) {
             throw new IllegalArgumentException("Easepay ID missing for this transaction. Refund can run only after callback stores easepay_id.");
         }
 
         String merchantRefundId = "RF-" + masterTxn.getMerchantOrderRef() + "-" + System.currentTimeMillis();
-        String amount = request.getRefundAmount().toString();
+        String refundAmount = request.getRefundAmount().toString();
 
+        // Easebuzz V2 refund hash contract:
+        // key|merchant_refund_id|easebuzz_id|refund_amount|salt
         String hashPlain = String.join("|",
                 key,
-                txnid,
-                amount,
-                amount,
-                easebuzzId,
                 merchantRefundId,
+                easebuzzId,
+                refundAmount,
                 salt
         );
         String hash = HashUtil.sha512Hex(hashPlain);
@@ -175,14 +183,11 @@ public class SabbPeRefundService {
         headers.setContentType(MediaType.APPLICATION_FORM_URLENCODED);
         MultiValueMap<String, String> body = new LinkedMultiValueMap<>();
         body.add("key", key);
-        body.add("txnid", txnid);
-        body.add("amount", amount);
-        body.add("refund_amount", amount);
-        body.add("easebuzz_id", easebuzzId);
         body.add("merchant_refund_id", merchantRefundId);
-        body.add("email", firstNonBlank(easebuzzTxn.getCustomerEmail(), ""));
-        body.add("phone", firstNonBlank(easebuzzTxn.getCustomerPhone(), ""));
-        body.add("description", firstNonBlank(request.getReason(), "SabbPe wrapper refund"));
+        body.add("easebuzz_id", easebuzzId);
+        body.add("refund_amount", refundAmount);
+        // Optional metadata field preserved for merchant traceability.
+        body.add("udf1", firstNonBlank(request.getReason(), "SabbPe wrapper refund"));
         body.add("hash", hash);
 
         ResponseEntity<String> response = restTemplate.exchange(
@@ -193,8 +198,10 @@ public class SabbPeRefundService {
         );
         String gatewayResponse = response.getBody();
         boolean success = isEasebuzzRefundSuccess(gatewayResponse);
+        TransactionStatus postRefundStatus = null;
         if (success) {
-            masterTxn.setStatus(TransactionStatus.REFUNDED);
+            postRefundStatus = resolvePostRefundStatus(masterTxn, request.getRefundAmount());
+            masterTxn.setStatus(postRefundStatus);
             masterTransactionRepository.save(masterTxn);
         }
 
@@ -205,7 +212,7 @@ public class SabbPeRefundService {
                 .transactionId(masterTxn.getId())
                 .merchantOrderRef(masterTxn.getMerchantOrderRef())
                 .txnid(txnid)
-                .refundStatus(success ? "REFUNDED" : "PENDING")
+                .refundStatus(success ? postRefundStatus.name() : "PENDING")
                 .gatewayStatusCode(success ? "SUCCESS" : "NON_SUCCESS")
                 .gatewayResponse(gatewayResponse)
                 .build();
@@ -245,11 +252,65 @@ public class SabbPeRefundService {
         }
     }
 
-    private boolean isNttRefundSuccess(String rawResponse) {
-        return rawResponse != null
-                && rawResponse.toUpperCase().contains("SUCCESS")
-                && rawResponse.contains("OTS0000");
+    private void validateRefundEligibility(MasterTransaction masterTxn, Double refundAmount) {
+        TransactionStatus currentStatus = masterTxn.getStatus();
+        if (currentStatus == null) {
+            throw new IllegalArgumentException("Transaction status unavailable for refund");
+        }
+        if (currentStatus == TransactionStatus.REFUNDED || currentStatus == TransactionStatus.PARTIALLY_REFUNDED) {
+            throw new IllegalArgumentException("Transaction already has a processed refund");
+        }
+        if (currentStatus != TransactionStatus.SUCCESS) {
+            throw new IllegalArgumentException("Refund allowed only for successful transactions");
+        }
+
+        BigDecimal originalAmount = masterTxn.getAmountFinal() != null
+                ? masterTxn.getAmountFinal()
+                : masterTxn.getAmountRequested();
+        if (originalAmount == null || originalAmount.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new IllegalArgumentException("Original transaction amount unavailable for refund");
+        }
+
+        BigDecimal requestedRefund = BigDecimal.valueOf(refundAmount);
+        if (requestedRefund.compareTo(originalAmount) > 0) {
+            throw new IllegalArgumentException(
+                    "refund_amount exceeds original transaction amount: " + originalAmount.toPlainString()
+            );
+        }
     }
+
+    private TransactionStatus resolvePostRefundStatus(MasterTransaction masterTxn, Double refundAmount) {
+        BigDecimal originalAmount = masterTxn.getAmountFinal() != null
+                ? masterTxn.getAmountFinal()
+                : masterTxn.getAmountRequested();
+        BigDecimal requestedRefund = BigDecimal.valueOf(refundAmount);
+        return requestedRefund.compareTo(originalAmount) < 0
+                ? TransactionStatus.PARTIALLY_REFUNDED
+                : TransactionStatus.REFUNDED;
+    }
+
+    private NttRefundResult parseNttRefundResult(String rawResponse) {
+        if (rawResponse == null || rawResponse.isBlank()) {
+            return new NttRefundResult(false, null, null);
+        }
+
+        String statusCode = extractFirstGroup(rawResponse, "\"statusCode\"\\s*:\\s*\"([^\"]+)\"");
+        String message = extractFirstGroup(rawResponse, "\"message\"\\s*:\\s*\"([^\"]+)\"");
+
+        String normalizedMessage = message == null ? "" : message.trim().toUpperCase(Locale.ROOT);
+        boolean successMessage = "SUCCESS".equals(normalizedMessage);
+        boolean successCode = "OTS0000".equalsIgnoreCase(statusCode) || "OTS0001".equalsIgnoreCase(statusCode);
+        boolean success = successMessage && (successCode || statusCode == null);
+
+        return new NttRefundResult(success, statusCode, message);
+    }
+
+    private String extractFirstGroup(String source, String regex) {
+        Matcher matcher = Pattern.compile(regex).matcher(source);
+        return matcher.find() ? matcher.group(1) : null;
+    }
+
+    private record NttRefundResult(boolean success, String statusCode, String message) {}
 
     private boolean isEasebuzzRefundSuccess(String rawResponse) {
         if (rawResponse == null || rawResponse.isBlank()) {
@@ -258,7 +319,13 @@ public class SabbPeRefundService {
         try {
             Map<String, Object> parsed = objectMapper.readValue(rawResponse, new TypeReference<>() {});
             Object statusObj = parsed.get("status");
-            return "1".equals(String.valueOf(statusObj)) || "success".equalsIgnoreCase(String.valueOf(statusObj));
+            if (statusObj instanceof Boolean) {
+                return (Boolean) statusObj;
+            }
+            String status = String.valueOf(statusObj);
+            return "1".equals(status)
+                    || "true".equalsIgnoreCase(status)
+                    || "success".equalsIgnoreCase(status);
         } catch (Exception e) {
             return rawResponse.toLowerCase().contains("success");
         }

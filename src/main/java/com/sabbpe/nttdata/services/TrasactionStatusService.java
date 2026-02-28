@@ -41,13 +41,11 @@ public class TrasactionStatusService {
         String api=request.getPayInstrument().getHeadDetails().getApi();
 
         String raw=merchID+password+merchTxnID+amount+txnCurrency+api;
-        log.info("raw value : {}", raw);
 
         //2.generating signature
         String generatedReqSignature= nttCrypto.generateRequestSignature(raw);
 
         generatedReqSignature=generatedReqSignature.toLowerCase();
-        log.info("generatedReqSignature : {}",generatedReqSignature);
         //3. setting the generated signature
         request.getPayInstrument().
                 getPayDetails()
@@ -55,7 +53,6 @@ public class TrasactionStatusService {
 
         //4.encrypt payload
         String enc=nttCrypto.encryptRequest(request);
-        log.info("encrypted data {}",enc);
 
         //5. ready the url
         String url = UriComponentsBuilder.fromUriString(TRASACTION_STATUS_URL)

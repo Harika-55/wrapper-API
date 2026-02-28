@@ -71,8 +71,7 @@ public class EasebuzzTransactionService {
             String aesIv = String.valueOf(crypto.get("transactionIv"));
             String transactionMerchantId = String.valueOf(crypto.get("transactionMerchantId"));
 
-            log.info("key to decrypt: {}", aesKey);
-            log.info("iv to decrypt: {}", aesIv);
+            log.debug("Loaded crypto config for client_id={}", masterTxn.getClientId());
 
             LocalDateTime ts = masterTxn.getTransactionTimestamp();
             if (ts == null) {
@@ -152,6 +151,8 @@ public class EasebuzzTransactionService {
                 MasterTransaction masterTxn = validateToken(token);
 
                 String frontendUrl = request.getUdf2();
+                // Easebuzz validates UDF format strictly; URLs in udf2 can fail initiation.
+                // Keep frontend URL in DB field and send blank udf2 to gateway.
                 request.setUdf2("");
 
                 Optional<EasebuzzTransaction> existingPayment = easebuzzTransactionRepository
@@ -224,7 +225,6 @@ public class EasebuzzTransactionService {
 
                 String hash = HashUtil.sha512Hex(hashPlain);
 
-                log.info("🔐 Hash plain text: {}", hashPlain);
                 log.info(" Generated hash for txnid: {}", request.getTxnid());
 
                 // ==============================

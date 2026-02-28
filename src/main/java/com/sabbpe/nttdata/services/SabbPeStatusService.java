@@ -115,7 +115,7 @@ public class SabbPeStatusService {
         }
 
         MasterTransaction byOrder = masterTransactionRepository
-                .findByOrderReference(request.getMerchantOrderRef())
+                .findTopByClientIdAndMerchantOrderRefOrderByInitiatedAtDesc(clientId, request.getMerchantOrderRef())
                 .orElseThrow(() -> new IllegalArgumentException("Transaction not found"));
         if (!clientId.equals(byOrder.getClientId())) {
             throw new IllegalArgumentException("Transaction does not belong to this merchant");

@@ -2,14 +2,17 @@ package com.sabbpe.nttdata.services;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.sabbpe.nttdata.enums.TransactionStatus;
 import com.sabbpe.nttdata.models.MasterTransaction;
 import com.sabbpe.nttdata.models.NttTransaction;
 import com.sabbpe.nttdata.repositories.MasterTransactionRepository;
 import com.sabbpe.nttdata.repositories.NttTransactionRepository;
+import com.sabbpe.nttdata.utils.LogJsonUtil;
 import com.sabbpe.nttdata.utils.NttCrypto;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpMethod;
@@ -36,6 +39,8 @@ public class TransactionCallbackService {
     private final NttTransactionRepository nttTransactionRepository;
     private final ClientProfileService clientProfileService;
     private final RestTemplate restTemplate;
+    @Value("${wrapper.callback.strict-signature:false}")
+    private boolean strictSignatureValidation;
 
     private final ObjectMapper objectMapper = new ObjectMapper();
 
@@ -64,9 +69,11 @@ public class TransactionCallbackService {
             String statusCode = extractStatusCode(root);
             Long atomTxnId = extractAtomTxnId(root);
             BigDecimal totalAmount = extractTotalAmount(root);
+            validateRequiredFields(transactionToken, merchTxnId, statusCode);
+            verifyCallbackSignature(root);
 
-            log.info(" Processing callback | Token: {} | MerchTxnId: {} | Status: {}",
-                    transactionToken, merchTxnId, statusCode);
+            log.info(" Processing callback | MerchTxnId: {} | Status: {}",
+                    merchTxnId, statusCode);
 
             // Step 4: Find master transaction
             MasterTransaction masterTxn = masterTransactionRepository
@@ -110,6 +117,10 @@ public class TransactionCallbackService {
             log.error("Validation error: {}", e.getMessage());
             return buildRedirectUrl(frontendUrl, encryptedData, "invalid_transaction");
 
+        } catch (SecurityException e) {
+            log.error("Signature validation failed: {}", e.getMessage());
+            return buildRedirectUrl(frontendUrl, encryptedData, "invalid_signature");
+
         } catch (Exception e) {
             log.error("❌ Callback processing failed", e);
             return buildRedirectUrl(frontendUrl, encryptedData, "callback_failed");
@@ -152,14 +163,18 @@ public class TransactionCallbackService {
         forwardPayload.put("status", masterTxn.getStatus() != null ? masterTxn.getStatus().name() : null);
         forwardPayload.put("gateway_status_code", statusCode);
         forwardPayload.put("txnid", merchTxnId);
-        forwardPayload.put("callback_payload", callbackRoot);
+        forwardPayload.put("callback_payload", objectMapper.convertValue(
+                callbackRoot,
+                new TypeReference<Map<String, Object>>() {}
+        ));
 
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
         HttpEntity<Map<String, Object>> entity = new HttpEntity<>(forwardPayload, headers);
 
         try {
-            log.info("Forwarding NTT callback to merchant URL={} payload={}", merchantCallbackUrl, objectMapper.writeValueAsString(forwardPayload));
+            log.info("Forwarding NTT callback to merchant URL={} payload={}",
+                    merchantCallbackUrl, LogJsonUtil.toJson(forwardPayload));
             ResponseEntity<String> forwardResponse = restTemplate.exchange(
                     merchantCallbackUrl,
                     HttpMethod.POST,
@@ -314,5 +329,64 @@ public class TransactionCallbackService {
                 .path("payDetails")
                 .path("totalAmount");
         return node.isNumber() ? BigDecimal.valueOf(node.asDouble()) : null;
+    }
+
+    private void validateRequiredFields(String transactionToken, String merchTxnId, String statusCode) {
+        if (transactionToken == null || transactionToken.isBlank()) {
+            throw new IllegalArgumentException("Missing callback token (udf6)");
+        }
+        if (merchTxnId == null || merchTxnId.isBlank()) {
+            throw new IllegalArgumentException("Missing merchTxnId in callback");
+        }
+        if (statusCode == null || statusCode.isBlank()) {
+            throw new IllegalArgumentException("Missing statusCode in callback");
+        }
+    }
+
+    private void verifyCallbackSignature(JsonNode root) {
+        String signature = root.path("payInstrument").path("payDetails").path("signature").asText(null);
+        if (signature == null || signature.isBlank()) {
+            if (strictSignatureValidation) {
+                throw new SecurityException("NTT callback signature missing");
+            }
+            log.warn("NTT callback signature not present; skipping signature validation");
+            return;
+        }
+
+        String merchId = root.path("payInstrument").path("merchDetails").path("merchId").asText(null);
+        String atomTxnId = root.path("payInstrument").path("payDetails").path("atomTxnId").asText(null);
+        String merchTxnId = root.path("payInstrument").path("merchDetails").path("merchTxnId").asText(null);
+        JsonNode totalAmountNode = root.path("payInstrument").path("payDetails").path("totalAmount");
+        String txnStatusCode = root.path("payInstrument").path("responseDetails").path("statusCode").asText(null);
+        JsonNode subChannelNode = root.path("payInstrument").path("payModeSpecificData").path("subChannel");
+        String subChannel = null;
+        if (subChannelNode.isArray() && subChannelNode.size() > 0) {
+            subChannel = subChannelNode.get(0).asText(null);
+        } else if (subChannelNode.isTextual()) {
+            subChannel = subChannelNode.asText(null);
+        }
+        String bankTxnId = root.path("payInstrument").path("payModeSpecificData").path("bankDetails")
+                .path("bankTxnId").asText(null);
+
+        if (merchId == null || atomTxnId == null || merchTxnId == null || txnStatusCode == null
+                || subChannel == null || bankTxnId == null || !totalAmountNode.isNumber()) {
+            if (strictSignatureValidation) {
+                throw new SecurityException("NTT callback signature validation fields missing");
+            }
+            log.warn("NTT callback signature validation skipped due to incomplete fields");
+            return;
+        }
+
+        // As per NDPS Transaction API (Non-seamless): signature raw string
+        // merchId + atomTxnId + merchTxnId + totalAmount + txnStatusCode + subChannel + bankTxnId
+        String totalAmount = String.format("%.2f", totalAmountNode.asDouble());
+        String raw = merchId + atomTxnId + merchTxnId + totalAmount + txnStatusCode + subChannel + bankTxnId;
+        String calculated = nttCrypto.generateResponseSignature(raw);
+        if (!calculated.equalsIgnoreCase(signature)) {
+            if (strictSignatureValidation) {
+                throw new SecurityException("NTT callback signature mismatch");
+            }
+            log.warn("NTT callback signature mismatch; strict mode disabled, continuing");
+        }
     }
 }

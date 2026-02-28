@@ -18,6 +18,7 @@ import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 @Slf4j
 @Service
@@ -29,6 +30,8 @@ public class SabbPeTokenService {
 
     private static final DateTimeFormatter TS_FORMATTER =
             DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    private static final long MAX_FUTURE_SKEW_MINUTES = 5;
+    private static final long TOKEN_TTL_MINUTES = 15;
 
     @Transactional
     public SabbPeTokenResponse generateToken(SabbPeTokenRequest request) throws Exception {
@@ -53,6 +56,7 @@ public class SabbPeTokenService {
         } catch (Exception e) {
             throw new IllegalArgumentException("Invalid timestamp format. Expected: yyyy-MM-dd HH:mm:ss");
         }
+        validateTimestampSkew(txnTimestamp);
 
         Optional<Map<String, Object>> merchantData = clientProfileRepository
                 .findSabbPeMerchantByUserIdAndMerchantId(
@@ -84,9 +88,7 @@ public class SabbPeTokenService {
 
         String sabbpeToken = AESUtil.encrypt(tokenRawData, aesKey, aesIv);
 
-        String merchantOrderRef = request.getMerchantOrderRef() != null
-                ? request.getMerchantOrderRef()
-                : "ORDER-" + System.currentTimeMillis();
+        String merchantOrderRef = resolveMerchantOrderRef(request.getMerchantOrderRef());
 
         MasterTransaction masterTxn = MasterTransaction.builder()
                 .orderReference(merchantOrderRef)
@@ -118,5 +120,34 @@ public class SabbPeTokenService {
 
         log.info("SabbPe token response payload:\n{}", LogJsonUtil.toJson(response));
         return response;
+    }
+
+    private void validateTimestampSkew(LocalDateTime txnTimestamp) {
+        LocalDateTime now = LocalDateTime.now();
+        if (txnTimestamp.isAfter(now.plusMinutes(MAX_FUTURE_SKEW_MINUTES))) {
+            throw new IllegalArgumentException("Invalid timestamp: too far in future");
+        }
+        if (txnTimestamp.isBefore(now.minusMinutes(TOKEN_TTL_MINUTES))) {
+            throw new IllegalArgumentException("Invalid timestamp: token request is too old");
+        }
+    }
+
+    private String resolveMerchantOrderRef(String requestedOrderRef) {
+        if (requestedOrderRef != null && !requestedOrderRef.isBlank()) {
+            String normalized = requestedOrderRef.trim();
+            if (masterTransactionRepository.findByOrderReference(normalized).isPresent()) {
+                throw new IllegalArgumentException("merchant_order_ref already exists");
+            }
+            return normalized;
+        }
+
+        for (int i = 0; i < 5; i++) {
+            String generated = "ORDER-" + System.currentTimeMillis() + "-"
+                    + UUID.randomUUID().toString().substring(0, 8).toUpperCase();
+            if (masterTransactionRepository.findByOrderReference(generated).isEmpty()) {
+                return generated;
+            }
+        }
+        throw new IllegalStateException("Unable to generate unique merchant_order_ref");
     }
 }
