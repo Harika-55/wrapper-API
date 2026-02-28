@@ -25,6 +25,10 @@ public class ClientProfileService {
         return clientProfileRepository.findEasebuzzMappingByCustomer(custEmail, custMobile);
     }
 
+    public Map<String, Object> getEasebuzzMappingByClientId(String clientId) {
+        return clientProfileRepository.findEasebuzzMappingByClientId(clientId);
+    }
+
     public Map<String, Object> getNttMappingByCustomer(String email, String mobile) {
         return clientProfileRepository.findNttMappingByCustomer(email, mobile);
     }

@@ -70,6 +70,17 @@ public interface ClientProfileRepository extends JpaRepository<ClientProfile, St
             @Param("mobile") String mobile
     );
 
+    @Query(value = """
+        SELECT
+            ctp.client_id as clientId,
+            ctp.easebuzz_key as easebuzzKey,
+            ctp.easebuzz_salt as easebuzzSalt
+        FROM client_transaction_profile ctp
+        WHERE ctp.client_id = :clientId
+        LIMIT 1
+        """, nativeQuery = true)
+    Map<String, Object> findEasebuzzMappingByClientId(@Param("clientId") String clientId);
+
     // SabbPe Wrapper: Merchant credential lookup
     @Query(value = """
         SELECT 

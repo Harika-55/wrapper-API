@@ -33,6 +33,11 @@ public interface MasterTransactionRepository extends JpaRepository<MasterTransac
 
     Optional<MasterTransaction> findByOrderReference(String orderReference);
 
+    Optional<MasterTransaction> findTopByClientIdAndMerchantOrderRefOrderByInitiatedAtDesc(
+            String clientId,
+            String merchantOrderRef
+    );
+
     // repositories/MasterTransactionRepository.java
     @Query(value = """
     SELECT * FROM master_transactions
