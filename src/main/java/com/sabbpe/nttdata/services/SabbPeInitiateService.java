@@ -194,11 +194,12 @@ public class SabbPeInitiateService {
         String frontendUrl = request.getFrontendUrl() != null
                 ? request.getFrontendUrl()
                 : "http://localhost:5173";
+        String callbackOrderRef = resolveCallbackOrderRef(masterTxn, request);
 
         easebuzzRequest.setUdf1(easebuzzToken);
         easebuzzRequest.setUdf2(frontendUrl);
-        // Keep merchant order reference in callback round-trip for frontend reconciliation.
-        easebuzzRequest.setUdf3(masterTxn.getMerchantOrderRef());
+        // Keep merchant callback order reference in callback round-trip for frontend reconciliation.
+        easebuzzRequest.setUdf3(callbackOrderRef);
         // KT compliant: use existing whitelisted backend callback endpoint in UAT.
         easebuzzRequest.setSurl(easebuzzCallbackUrl);
         easebuzzRequest.setFurl(easebuzzCallbackUrl);
@@ -287,7 +288,7 @@ public class SabbPeInitiateService {
         TransactionRequest.Extras extras = new TransactionRequest.Extras();
         extras.setUdf6(nttToken);
         extras.setUdf7(frontendUrl);
-        extras.setUdf10(masterTxn.getMerchantOrderRef());
+        extras.setUdf10(resolveCallbackOrderRef(masterTxn, request));
 
         TransactionRequest.PayDetails payDetails = new TransactionRequest.PayDetails();
         payDetails.setAmount(request.getAmount());
@@ -318,6 +319,16 @@ public class SabbPeInitiateService {
         TransactionRequest nttRequest = new TransactionRequest();
         nttRequest.setPayInstrument(payInstrument);
         return nttRequest;
+    }
+
+    private String resolveCallbackOrderRef(
+            MasterTransaction masterTxn,
+            SabbPeInitiateRequest request
+    ) {
+        if (request.getEncryptedOrderRef() != null && !request.getEncryptedOrderRef().isBlank()) {
+            return request.getEncryptedOrderRef().trim();
+        }
+        return masterTxn.getMerchantOrderRef();
     }
 
     private String buildNttCheckoutUrl(
